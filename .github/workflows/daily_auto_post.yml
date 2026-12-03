@@ -42,7 +42,7 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Generate daily video (Gemini + edge-tts + Pexels + FFmpeg)
+      - name: Generate daily video (Gemini + edge-tts + Pixabay + FFmpeg)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -60,15 +60,19 @@ jobs:
 
       - name: Host temporary public video URL on GitHub Releases (for Instagram API)
         id: host_video
-        if: ${{ github.event.inputs.dry_run != 'true' && secrets.INSTAGRAM_USER_ID != '' && secrets.META_ACCESS_TOKEN != '' }}
+        if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
         run: |
-          TAG="temp-reel-host"
-          gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" output/final_reel.mp4 --title "Temp Reel Host" --notes "Temporary public URL for Instagram Graph API"
-          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/final_reel.mp4"
-          echo "video_url=${URL}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INSTAGRAM_USER_ID" ] && [ -n "$META_ACCESS_TOKEN" ]; then
+            TAG="temp-reel-host"
+            gh release delete "$TAG" --yes --cleanup-tag || true
+            gh release create "$TAG" output/final_reel.mp4 --title "Temp Reel Host" --notes "Temporary public URL for Instagram Graph API"
+            URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/final_reel.mp4"
+            echo "video_url=${URL}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish to YouTube, Instagram & Facebook
         if: ${{ github.event.inputs.dry_run != 'true' }}
@@ -84,11 +88,14 @@ jobs:
           python src/main.py --publish-only --public-video-url "${{ steps.host_video.outputs.video_url }}"
 
       - name: Cleanup temporary GitHub Release
-        if: ${{ always() && github.event.inputs.dry_run != 'true' && secrets.INSTAGRAM_USER_ID != '' }}
+        if: ${{ always() && github.event.inputs.dry_run != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
         run: |
-          gh release delete "temp-reel-host" --yes --cleanup-tag || true
+          if [ -n "$INSTAGRAM_USER_ID" ]; then
+            gh release delete "temp-reel-host" --yes --cleanup-tag || true
+          fi
 
       - name: Save updated topic history back to repo
         if: ${{ github.event.inputs.dry_run != 'true' }}
