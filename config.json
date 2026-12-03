@@ -1,0 +1,15 @@
+{
+  "channel_name": "SwapnilGoBeyond",
+  "language": "hi",
+  "voice": "hi-IN-MadhurNeural",
+  "voice_rate": "+5%",
+  "niche_prompt": "Cyber security, online scam awareness, digital safety, financial protection, and practical tech/educational facts for Indian viewers (age 25-50).",
+  "target_duration_seconds": 55,
+  "youtube_category_id": "27",
+  "youtube_privacy_status": "unlisted",
+  "enable_youtube": true,
+  "enable_instagram": true,
+  "enable_facebook": true,
+  "bgm_volume": 0.12,
+  "subtitle_font": "Noto Sans Devanagari"
+}
