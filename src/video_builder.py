@@ -183,8 +183,12 @@ def build_final_video(
         "Shadow=1,Alignment=2,MarginV=55,Bold=1"
     )
     vf_filter = f"subtitles=filename={srt_name}:force_style='{subtitle_style}'"
+    has_valid_srt = (
+        srt_path.exists()
+        and "-->" in srt_path.read_text(encoding="utf-8", errors="ignore")
+    )
 
-    if bgm_path and bgm_path.exists():
+    def _run_final_mux(use_subtitles: bool) -> None:
         cmd = [
             "ffmpeg",
             "-y",
@@ -192,18 +196,23 @@ def build_final_video(
             str(merged_video.resolve()),
             "-i",
             str(audio_path.resolve()),
-            "-stream_loop",
-            "-1",
-            "-i",
-            str(bgm_path.resolve()),
-            "-vf",
-            vf_filter,
-            "-filter_complex",
-            f"[2:a]volume={bgm_volume}[bgm];[1:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
+        ]
+        if bgm_path and bgm_path.exists():
+            cmd += ["-stream_loop", "-1", "-i", str(bgm_path.resolve())]
+        if use_subtitles:
+            cmd += ["-vf", vf_filter]
+        if bgm_path and bgm_path.exists():
+            cmd += [
+                "-filter_complex",
+                f"[2:a]volume={bgm_volume}[bgm];[1:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+                "-map",
+                "0:v:0",
+                "-map",
+                "[aout]",
+            ]
+        else:
+            cmd += ["-map", "0:v:0", "-map", "1:a:0"]
+        cmd += [
             "-c:v",
             "libx264",
             "-preset",
@@ -221,37 +230,16 @@ def build_final_video(
             "-shortest",
             str(output_path.resolve()),
         ]
+        subprocess.run(cmd, check=True, cwd=str(srt_path.resolve().parent))
+
+    if has_valid_srt:
+        try:
+            _run_final_mux(use_subtitles=True)
+        except subprocess.CalledProcessError:
+            print("[FFmpeg] Subtitle burn skipped, rendering cleanly with voiceover...")
+            _run_final_mux(use_subtitles=False)
     else:
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(merged_video.resolve()),
-            "-i",
-            str(audio_path.resolve()),
-            "-vf",
-            vf_filter,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            "21",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            "-shortest",
-            str(output_path.resolve()),
-        ]
+        print("[FFmpeg] No valid SRT cues found, rendering video with voiceover...")
+        _run_final_mux(use_subtitles=False)
 
-    subprocess.run(cmd, check=True, cwd=str(srt_path.resolve().parent))
     return output_path
