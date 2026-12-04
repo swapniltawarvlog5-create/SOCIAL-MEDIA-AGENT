@@ -99,7 +99,7 @@ def _clone_voice_chatterbox(
 
     for space_id, lang_code in spaces_to_try:
         try:
-            client = Client(space_id, hf_token=hf_token)
+            client = Client(space_id, token=hf_token) if hf_token else Client(space_id)
             seg_files: List[Path] = []
             for idx, seg_text in enumerate(sentences):
                 try:
