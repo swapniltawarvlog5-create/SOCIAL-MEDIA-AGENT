@@ -16,7 +16,7 @@ def load_history(history_path: Path) -> List[Dict[str, Any]]:
 
 
 def _discover_models(api_key: str) -> List[str]:
-    fallback = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-2.5-flash"]
+    fallback = ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-4-hydrogen"]
     try:
         resp = requests.get(
             f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
@@ -63,8 +63,6 @@ def generate_topic_and_script(
         else "Hindi (Devanagari script, natural everyday conversational tone)"
     )
     niche = config.get("niche_prompt", "Educational and safety awareness facts for Indian audience")
-    duration = int(config.get("target_duration_seconds", 55))
-    word_count = max(85, min(145, int(duration * 2.1)))
 
     topic_instruction = (
         f"Use this exact topic: {custom_topic}"
@@ -80,22 +78,26 @@ You are a viral short-form video scriptwriter for Indian YouTube Shorts, Instagr
 
 {topic_instruction}
 
-Write the voiceover script in {lang_label}.
-Target spoken length: ~{duration} seconds (~{word_count} words).
+Write a 45-55 second high-retention script broken into 5 to 6 short, punchy sentences.
+For EACH sentence, provide:
+- "hi": Clean spoken text in {lang_label} (for accurate voiceover pronunciation, NO emojis, NO brackets).
+- "hinglish": The EXACT same sentence written in clean, readable Roman Hinglish (English letters, e.g. "Kya aapko pata hai, ek galat click aapka bank account khali kar sakta hai?") for crisp on-screen captions.
 
-Rules for the script:
-1. Start with a strong 3-second hook that stops scrolling.
-2. Give 3 clear, practical, accurate points or steps.
-3. End with a short call-to-action (like/share/follow for safety tips).
-4. Write clean spoken text ONLY in the "script" field (no stage directions, no brackets, no emojis, no timestamps).
-5. Provide 5 short English search queries in "pexels_keywords" (2-3 words each, e.g. "smartphone security", "cyber hacker dark", "indian family phone") to fetch matching stock video clips from Pixabay.
+Rules:
+1. Sentence 1 must be a strong 3-second hook.
+2. Middle sentences give 3 practical safety tips/facts.
+3. Last sentence is a short call-to-action (like/share/subscribe).
+4. Provide 6 short English search queries in "pexels_keywords" (2-3 words each) for stock video clips.
 
 Return ONLY valid JSON with these exact keys:
 {{
   "topic": "Short topic title in English",
-  "script": "Full spoken voiceover script in {lang_label}",
-  "pexels_keywords": ["keyword 1", "keyword 2", "keyword 3", "keyword 4", "keyword 5"],
-  "youtube_title": "Catchy title under 75 characters with #Shorts",
+  "sentences": [
+    {{"hi": "Hindi Devanagari sentence 1", "hinglish": "Matching clean Hinglish sentence 1"}},
+    {{"hi": "Hindi Devanagari sentence 2", "hinglish": "Matching clean Hinglish sentence 2"}}
+  ],
+  "pexels_keywords": ["keyword 1", "keyword 2", "keyword 3", "keyword 4", "keyword 5", "keyword 6"],
+  "youtube_title": "Catchy English/Hinglish title under 70 characters with #Shorts",
   "youtube_description": "2-3 sentence description with relevant hashtags",
   "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
   "social_caption": "Engaging Instagram/Facebook Reels caption with 6-8 hashtags"
@@ -111,8 +113,6 @@ Return ONLY valid JSON with these exact keys:
     }
 
     models_to_try = _discover_models(api_key)
-    print(f"[Gemini] Discovered candidate models: {models_to_try[:5]}")
-
     last_err = None
     for model in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -126,10 +126,10 @@ Return ONLY valid JSON with these exact keys:
                 if text.startswith("json"):
                     text = text[4:].strip()
             result = json.loads(text)
-            required = ["topic", "script", "pexels_keywords", "youtube_title", "social_caption"]
-            for key in required:
-                if not result.get(key):
-                    raise ValueError(f"Gemini response missing required key: {key}")
+            sents = result.get("sentences", [])
+            if not sents:
+                raise ValueError("Gemini response missing sentences list.")
+            result["script"] = " ".join(s.get("hi", "").strip() for s in sents if s.get("hi"))
             return result
         last_err = f"{model}: HTTP {resp.status_code} - {resp.text[:300]}"
         print(f"[Gemini] Model {model} failed ({resp.status_code}), trying next...")
