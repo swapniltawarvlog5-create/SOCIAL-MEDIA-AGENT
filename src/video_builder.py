@@ -26,11 +26,11 @@ def get_media_duration(media_path: Path) -> float:
     return float(out)
 
 
-def _generate_hf_flux_image(prompt: str, out_path: Path) -> bool:
-    """Generate scene-exact 9:16 historical artwork via Hugging Face FLUX.1-schnell using HF_TOKEN."""
+def _generate_hf_flux_image(prompt: str, out_path: Path, is_long: bool) -> bool:
     hf_token = os.getenv("HF_TOKEN", "").strip()
     if not hf_token:
         return False
+    w, h = (1344, 768) if is_long else (768, 1344)
     try:
         resp = requests.post(
             "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
@@ -39,10 +39,7 @@ def _generate_hf_flux_image(prompt: str, out_path: Path) -> bool:
                 "Accept": "image/png",
                 "Content-Type": "application/json",
             },
-            json={
-                "inputs": prompt,
-                "parameters": {"width": 768, "height": 1344, "num_inference_steps": 4},
-            },
+            json={"inputs": prompt, "parameters": {"width": w, "height": h, "num_inference_steps": 4}},
             timeout=60,
         )
         if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
@@ -54,7 +51,6 @@ def _generate_hf_flux_image(prompt: str, out_path: Path) -> bool:
 
 
 def _fetch_wikimedia_image(query: str, out_path: Path) -> bool:
-    """Fetch real copyright-free historical landmark/fort/freedom-fighter photo from Wikimedia Commons."""
     headers = {"User-Agent": "AutoSocialHistoryAgent/1.0 (https://github.com)"}
     try:
         resp = requests.get(
@@ -65,10 +61,10 @@ def _fetch_wikimedia_image(query: str, out_path: Path) -> bool:
                 "generator": "search",
                 "gsrsearch": f"{query} filetype:bitmap",
                 "gsrnamespace": 6,
-                "gsrlimit": 6,
+                "gsrlimit": 8,
                 "prop": "imageinfo",
                 "iiprop": "url|size|mime",
-                "iiurlwidth": 1280,
+                "iiurlwidth": 1600,
                 "format": "json",
             },
             timeout=25,
@@ -78,8 +74,7 @@ def _fetch_wikimedia_image(query: str, out_path: Path) -> bool:
         pages = resp.json().get("query", {}).get("pages", {})
         for page in pages.values():
             info = (page.get("imageinfo") or [{}])[0]
-            mime = info.get("mime", "")
-            if mime not in ("image/jpeg", "image/png"):
+            if info.get("mime", "") not in ("image/jpeg", "image/png"):
                 continue
             img_url = info.get("thumburl") or info.get("url")
             if not img_url:
@@ -93,14 +88,21 @@ def _fetch_wikimedia_image(query: str, out_path: Path) -> bool:
     return False
 
 
-def _fetch_pixabay_photo(query: str, out_path: Path) -> bool:
+def _fetch_pixabay_photo(query: str, out_path: Path, is_long: bool) -> bool:
     api_key = (os.getenv("PIXABAY_API_KEY") or os.getenv("PEXELS_API_KEY") or "").strip()
     if not api_key:
         return False
     try:
         resp = requests.get(
             "https://pixabay.com/api/",
-            params={"key": api_key, "q": query, "image_type": "photo", "per_page": 5, "safesearch": "true"},
+            params={
+                "key": api_key,
+                "q": query,
+                "image_type": "photo",
+                "orientation": "horizontal" if is_long else "vertical",
+                "per_page": 5,
+                "safesearch": "true",
+            },
             timeout=25,
         )
         if resp.status_code != 200:
@@ -118,27 +120,27 @@ def _fetch_pixabay_photo(query: str, out_path: Path) -> bool:
     return False
 
 
-def _create_fallback_scene_image(out_path: Path, title_hint: str, idx: int) -> Path:
+def _create_fallback_scene_image(out_path: Path, idx: int, is_long: bool = True) -> Path:
     try:
         from PIL import Image, ImageDraw
     except ImportError:
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pillow"])
         from PIL import Image, ImageDraw
 
+    w, h = (1920, 1080) if is_long else (1080, 1920)
     palettes = [((18, 24, 42), (66, 32, 6)), ((28, 25, 23), (120, 53, 15)), ((15, 23, 42), (30, 58, 95))]
     c1, c2 = palettes[idx % len(palettes)]
-    img = Image.new("RGB", (1080, 1920), c1)
+    img = Image.new("RGB", (w, h), c1)
     draw = ImageDraw.Draw(img)
-    for y in range(1920):
-        t = y / 1920.0
+    for y in range(h):
+        t = y / float(h)
         col = tuple(int(c1[i] * (1 - t) + c2[i] * t) for i in range(3))
-        draw.line([(0, y), (1080, y)], fill=col)
+        draw.line([(0, y), (w, y)], fill=col)
     img.save(out_path)
     return out_path
 
 
-def fetch_scene_images(sentences: List[Dict[str, str]], scenes_dir: Path) -> List[Path]:
-    """Fetch 1 exact matched visual per sentence: FLUX AI artwork -> Wikimedia real history photo -> Pixabay -> fallback."""
+def fetch_scene_images(sentences: List[Dict[str, str]], scenes_dir: Path, is_long: bool = True) -> List[Path]:
     scenes_dir.mkdir(parents=True, exist_ok=True)
     images: List[Path] = []
     for idx, s in enumerate(sentences):
@@ -146,73 +148,57 @@ def fetch_scene_images(sentences: List[Dict[str, str]], scenes_dir: Path) -> Lis
         prompt = s.get("image_prompt", "").strip()
         wiki_q = s.get("wiki_query", "").strip() or "Indian historic fort"
 
-        if prompt and _generate_hf_flux_image(prompt, out_img):
-            print(f"[Visuals] Scene {idx + 1}: Generated custom AI historical art (FLUX)")
+        if prompt and _generate_hf_flux_image(prompt, out_img, is_long=is_long):
+            print(f"[Visuals] Scene {idx + 1}/{len(sentences)}: Generated custom AI historical art (FLUX)")
             images.append(out_img)
         elif _fetch_wikimedia_image(wiki_q, out_img):
-            print(f"[Visuals] Scene {idx + 1}: Fetched real historical photo from Wikimedia ('{wiki_q}')")
+            print(f"[Visuals] Scene {idx + 1}/{len(sentences)}: Fetched real historical photo ('{wiki_q}')")
             images.append(out_img)
-        elif _fetch_pixabay_photo(wiki_q, out_img):
-            print(f"[Visuals] Scene {idx + 1}: Fetched stock photo from Pixabay ('{wiki_q}')")
+        elif _fetch_pixabay_photo(wiki_q, out_img, is_long=is_long):
+            print(f"[Visuals] Scene {idx + 1}/{len(sentences)}: Fetched stock photo ('{wiki_q}')")
             images.append(out_img)
         else:
-            print(f"[Visuals] Scene {idx + 1}: Using cinematic gradient backdrop")
-            images.append(_create_fallback_scene_image(out_img, wiki_q, idx))
+            print(f"[Visuals] Scene {idx + 1}/{len(sentences)}: Using cinematic backdrop")
+            images.append(_create_fallback_scene_image(out_img, idx, is_long=is_long))
     return images
 
 
-def _animate_image_ken_burns(img_path: Path, out_mp4: Path, duration: float, motion_idx: int) -> None:
-    """Turn a still image into a smooth 30fps cinematic Ken Burns clip with warm historical color grade."""
+def _animate_image_ken_burns(img_path: Path, out_mp4: Path, duration: float, motion_idx: int, is_long: bool) -> None:
+    w, h = (1920, 1080) if is_long else (1080, 1920)
+    sw, sh = (2240, 1260) if is_long else (1280, 2276)
     frames = max(45, int(round(duration * 30)))
-    # Alternate zoom-in, zoom-out, pan-right, pan-left for dynamic documentary feel
     mode = motion_idx % 4
     if mode == 0:
-        zp = f"zoompan=z='min(zoom+0.0012,1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30"
+        zp = f"zoompan=z='min(zoom+0.0008,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
     elif mode == 1:
-        zp = f"zoompan=z='if(lte(on,1),1.18,max(1.0,zoom-0.0012))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30"
+        zp = f"zoompan=z='if(lte(on,1),1.15,max(1.0,zoom-0.0008))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
     elif mode == 2:
-        zp = f"zoompan=z='1.12':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30"
+        zp = f"zoompan=z='1.10':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
     else:
-        zp = f"zoompan=z='1.12':x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30"
+        zp = f"zoompan=z='1.10':x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
 
     vf = (
-        "scale=1280:2276:force_original_aspect_ratio=increase,"
-        "crop=1280:2276,"
-        f"{zp},"
-        "eq=brightness=-0.04:contrast=1.10:saturation=1.15,"
+        f"scale={sw}:{sh}:force_original_aspect_ratio=increase,"
+        f"crop={sw}:{sh},{zp},"
+        "eq=brightness=-0.04:contrast=1.10:saturation=1.14,"
         "vignette=PI/5,format=yuv420p"
     )
     subprocess.run(
         [
-            "ffmpeg",
-            "-y",
-            "-loop",
-            "1",
-            "-i",
-            str(img_path),
-            "-t",
-            f"{duration:.2f}",
-            "-vf",
-            vf,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "21",
-            str(out_mp4),
+            "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
+            "-t", f"{duration:.2f}", "-vf", vf,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", str(out_mp4),
         ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
 
-def _merge_with_xfade(norm_files: List[Path], merged_video: Path, target_dur: float, fade_dur: float = 0.45) -> None:
+def _merge_with_xfade(norm_files: List[Path], merged_video: Path, target_dur: float, fade_dur: float = 0.5) -> None:
     if len(norm_files) == 1:
         shutil.copy(norm_files[0], merged_video)
         return
 
+    # Chain in groups if >8 clips so FFmpeg stays fast & low-memory on GitHub Actions
     cmd = ["ffmpeg", "-y"]
     for nf in norm_files:
         cmd += ["-i", str(nf)]
@@ -220,7 +206,7 @@ def _merge_with_xfade(norm_files: List[Path], merged_video: Path, target_dur: fl
     filter_parts = []
     cur_label = "[0:v]"
     cur_offset = get_media_duration(norm_files[0]) - fade_dur
-    transitions = ["fadeblack", "slideleft", "smoothup", "dissolve", "wipeleft"]
+    transitions = ["fadeblack", "dissolve", "slideleft", "smoothup", "wipeleft"]
 
     for i in range(1, len(norm_files)):
         out_label = f"[v{i}]"
@@ -233,20 +219,10 @@ def _merge_with_xfade(norm_files: List[Path], merged_video: Path, target_dur: fl
             cur_offset += get_media_duration(norm_files[i]) - fade_dur
 
     cmd += [
-        "-filter_complex",
-        ";".join(filter_parts),
-        "-map",
-        cur_label,
-        "-t",
-        f"{target_dur:.2f}",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "21",
-        "-pix_fmt",
-        "yuv420p",
+        "-filter_complex", ";".join(filter_parts),
+        "-map", cur_label,
+        "-t", f"{target_dur:.2f}",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
         str(merged_video),
     ]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -259,35 +235,28 @@ def _build_sfx_and_ambient_track(
     bgm_path: Optional[Path],
     bgm_volume: float,
 ) -> Path:
-    """Synthesize cinematic opening Boom SFX + Whoosh SFX on every scene cut + subtle dramatic pad/BGM."""
     boom_wav = work_dir / "sfx_boom.wav"
     whoosh_wav = work_dir / "sfx_whoosh.wav"
     pad_wav = work_dir / "sfx_pad.wav"
     sfx_mix = work_dir / "sfx_mix.m4a"
 
-    # 1. Cinematic low impact boom at 0.0s (for Hook Banner reveal)
     subprocess.run(
         [
-            "ffmpeg", "-y", "-f", "lavfi",
-            "-i", "sine=frequency=58:duration=0.9",
-            "-af", "afade=t=in:st=0:d=0.03,afade=t=out:st=0.1:d=0.8,volume=0.45",
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=55:duration=1.0",
+            "-af", "afade=t=in:st=0:d=0.03,afade=t=out:st=0.12:d=0.88,volume=0.45",
             str(boom_wav),
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-
-    # 2. Crisp filtered noise whoosh SFX for scene transitions
     subprocess.run(
         [
-            "ffmpeg", "-y", "-f", "lavfi",
-            "-i", "anoisesrc=color=pink:duration=0.45",
-            "-af", "bandpass=f=900:width_type=h:w=700,afade=t=in:st=0:d=0.18,afade=t=out:st=0.22:d=0.23,volume=0.32",
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "anoisesrc=color=pink:duration=0.45",
+            "-af", "bandpass=f=850:width_type=h:w=650,afade=t=in:st=0:d=0.18,afade=t=out:st=0.22:d=0.23,volume=0.28",
             str(whoosh_wav),
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
-    # 3. Subtle historical ambient drone (only if user didn't provide assets/bgm.mp3)
     if bgm_path and bgm_path.exists():
         pad_input = str(bgm_path.resolve())
         pad_loop = ["-stream_loop", "-1"]
@@ -295,14 +264,12 @@ def _build_sfx_and_ambient_track(
     else:
         subprocess.run(
             [
-                "ffmpeg", "-y", "-f", "lavfi",
-                "-i", f"sine=frequency=110:duration={total_dur:.2f}",
-                "-f", "lavfi",
-                "-i", f"sine=frequency=165:duration={total_dur:.2f}",
+                "ffmpeg", "-y",
+                "-f", "lavfi", "-i", f"sine=frequency=110:duration={total_dur:.2f}",
+                "-f", "lavfi", "-i", f"sine=frequency=165:duration={total_dur:.2f}",
                 "-filter_complex",
-                f"[0:a][1:a]amix=inputs=2,lowpass=f=320,afade=t=in:st=0:d=1.2,afade=t=out:st={max(0.5, total_dur-1.5):.2f}:d=1.5,volume=0.05[p]",
-                "-map", "[p]",
-                str(pad_wav),
+                f"[0:a][1:a]amix=inputs=2,lowpass=f=300,afade=t=in:st=0:d=1.5,afade=t=out:st={max(0.5, total_dur-2.0):.2f}:d=2.0,volume=0.045[p]",
+                "-map", "[p]", str(pad_wav),
             ],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
@@ -310,12 +277,8 @@ def _build_sfx_and_ambient_track(
         pad_loop = []
         pad_vol = 1.0
 
-    # Combine pad + boom at 0ms + whoosh at each transition timestamp
     cmd = ["ffmpeg", "-y"] + pad_loop + ["-i", pad_input, "-i", str(boom_wav)]
-    filter_parts = [
-        f"[0:a]atrim=0:{total_dur:.2f},volume={pad_vol}[base]",
-        "[1:a]adelay=0|0[b0]",
-    ]
+    filter_parts = [f"[0:a]atrim=0:{total_dur:.2f},volume={pad_vol}[base]", "[1:a]adelay=0|0[b0]"]
     mix_labels = ["[base]", "[b0]"]
 
     for idx, t_sec in enumerate(transition_times):
@@ -326,77 +289,68 @@ def _build_sfx_and_ambient_track(
             filter_parts.append(f"[{inp_i}:a]adelay={ms}|{ms}[w{idx}]")
             mix_labels.append(f"[w{idx}]")
 
-    filter_parts.append(
-        f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:normalize=0[sfxout]"
-    )
-    cmd += [
-        "-filter_complex", ";".join(filter_parts),
-        "-map", "[sfxout]",
-        "-c:a", "aac", "-b:a", "192k",
-        str(sfx_mix),
-    ]
+    filter_parts.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:normalize=0[sfxout]")
+    cmd += ["-filter_complex", ";".join(filter_parts), "-map", "[sfxout]", "-c:a", "aac", "-b:a", "192k", str(sfx_mix)]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return sfx_mix
 
 
 def _find_font_path() -> Optional[str]:
-    for c in (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    ):
+    for c in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"):
         if Path(c).exists():
             return c
     return None
 
 
-def _create_overlay_pngs(work_dir: Path, hook_title: str, watermark_text: str) -> tuple[Path, Path]:
+def _create_overlay_pngs(work_dir: Path, hook_title: str, watermark_text: str, is_long: bool) -> tuple[Path, Path]:
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pillow"])
         from PIL import Image, ImageDraw, ImageFont
 
+    w, h = (1920, 1080) if is_long else (1080, 1920)
     font_path = _find_font_path()
-    title_font = ImageFont.truetype(font_path, 52) if font_path else ImageFont.load_default()
-    wm_font = ImageFont.truetype(font_path, 34) if font_path else ImageFont.load_default()
+    title_font = ImageFont.truetype(font_path, 58 if is_long else 52) if font_path else ImageFont.load_default()
+    wm_font = ImageFont.truetype(font_path, 30 if is_long else 34) if font_path else ImageFont.load_default()
     badge_font = ImageFont.truetype(font_path, 24) if font_path else ImageFont.load_default()
 
-    # Watermark & top/bottom cinematic gradient
-    wm_img = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    # Watermark & bottom cinematic gradient
+    wm_img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     wm_draw = ImageDraw.Draw(wm_img)
-    for y in range(280):
-        wm_draw.line([(0, y), (1080, y)], fill=(0, 0, 0, int(150 * (1 - y / 280))))
-    for y in range(440):
-        wm_draw.line([(0, 1480 + y), (1080, 1480 + y)], fill=(0, 0, 0, int(185 * (y / 440))))
+    grad_h = 260 if is_long else 440
+    for y in range(grad_h):
+        wm_draw.line([(0, h - grad_h + y), (w, h - grad_h + y)], fill=(0, 0, 0, int(190 * (y / grad_h))))
 
     wm_label = watermark_text.strip() or "@SwapnilGoBeyond"
     bbox = wm_draw.textbbox((0, 0), wm_label, font=wm_font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     wm_draw.rounded_rectangle(
-        [48, 72, 48 + tw + 52, 72 + th + 28],
-        radius=28,
+        [44, 42, 44 + tw + 46, 42 + th + 24],
+        radius=24,
         fill=(15, 23, 42, 185),
         outline=(250, 204, 21, 230),
         width=2,
     )
-    wm_draw.text((74, 84), wm_label, font=wm_font, fill=(255, 255, 255, 245))
+    wm_draw.text((67, 52), wm_label, font=wm_font, fill=(255, 255, 255, 245))
     wm_path = work_dir / "watermark_overlay.png"
     wm_img.save(wm_path)
 
-    # 3.5-second Hook Title Card
-    hook_img = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    # Opening 4-second Documentary Title Card
+    hook_img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     hook_draw = ImageDraw.Draw(hook_img)
     clean_title = hook_title.replace("#Shorts", "").replace("#shorts", "").strip()
-    lines = textwrap.wrap(clean_title, width=23)[:3] or ["REAL INDIAN HISTORY"]
+    lines = textwrap.wrap(clean_title, width=34 if is_long else 23)[:3] or ["REAL INDIAN HISTORY"]
     line_heights, max_w = [], 0
     for ln in lines:
         b = hook_draw.textbbox((0, 0), ln, font=title_font)
         max_w = max(max_w, b[2] - b[0])
         line_heights.append(b[3] - b[1])
 
-    box_w = min(980, max(640, max_w + 90))
-    box_h = sum(line_heights) + len(lines) * 22 + 70
-    x0, y0 = (1080 - box_w) // 2, 230
+    box_w = min(w - 140, max(760, max_w + 110))
+    box_h = sum(line_heights) + len(lines) * 22 + 80
+    x0 = (w - box_w) // 2
+    y0 = (h - box_h) // 2 - (40 if is_long else 320)
     hook_draw.rounded_rectangle(
         [x0, y0, x0 + box_w, y0 + box_h],
         radius=28,
@@ -404,13 +358,13 @@ def _create_overlay_pngs(work_dir: Path, hook_title: str, watermark_text: str) -
         outline=(250, 204, 21, 255),
         width=4,
     )
-    hook_draw.rounded_rectangle([x0 + 28, y0 - 15, x0 + 275, y0 + 20], radius=12, fill=(220, 38, 38, 255))
-    hook_draw.text((x0 + 44, y0 - 11), "REAL HISTORY", font=badge_font, fill=(255, 255, 255, 255))
+    hook_draw.rounded_rectangle([x0 + 32, y0 - 16, x0 + 340, y0 + 20], radius=12, fill=(220, 38, 38, 255))
+    hook_draw.text((x0 + 48, y0 - 12), "HISTORY DOCUMENTARY", font=badge_font, fill=(255, 255, 255, 255))
 
-    cur_y = y0 + 42
+    cur_y = y0 + 44
     for ln, lh in zip(lines, line_heights):
         b = hook_draw.textbbox((0, 0), ln, font=title_font)
-        hook_draw.text(((1080 - (b[2] - b[0])) // 2, cur_y), ln, font=title_font, fill=(250, 204, 21, 255))
+        hook_draw.text(((w - (b[2] - b[0])) // 2, cur_y), ln, font=title_font, fill=(250, 204, 21, 255))
         cur_y += lh + 22
 
     hook_path = work_dir / "hook_banner.png"
@@ -430,21 +384,22 @@ def build_cinematic_video(
     subtitle_font: str = "DejaVu Sans",
     hook_title: str = "",
     watermark_text: str = "@SwapnilGoBeyond",
+    is_long: bool = True,
 ) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    w, h = (1920, 1080) if is_long else (1080, 1920)
 
-    total_dur = get_media_duration(audio_path) + 0.4
-    fade_dur = 0.45
+    total_dur = get_media_duration(audio_path) + 0.5
+    fade_dur = 0.5
 
-    # Animate each scene image with Ken Burns VFX matched to THAT scene's exact spoken duration!
     animated_clips: List[Path] = []
     transition_times: List[float] = []
     running_t = 0.0
     for idx, (img_p, dur) in enumerate(zip(scene_images, scene_durations)):
-        clip_dur = max(2.5, dur + (fade_dur if idx < len(scene_images) - 1 else 0.5))
+        clip_dur = max(3.0, dur + (fade_dur if idx < len(scene_images) - 1 else 0.6))
         clip_out = work_dir / f"scene_anim_{idx:02d}.mp4"
-        _animate_image_ken_burns(img_p, clip_out, clip_dur, idx)
+        _animate_image_ken_burns(img_p, clip_out, clip_dur, idx, is_long=is_long)
         animated_clips.append(clip_out)
         running_t += dur
         if idx < len(scene_images) - 1:
@@ -453,9 +408,8 @@ def build_cinematic_video(
     merged_video = work_dir / "merged_vfx.mp4"
     _merge_with_xfade(animated_clips, merged_video, total_dur, fade_dur=fade_dur)
 
-    wm_png, hook_png = _create_overlay_pngs(work_dir, hook_title or "REAL INDIAN HISTORY", watermark_text)
+    wm_png, hook_png = _create_overlay_pngs(work_dir, hook_title or "REAL INDIAN HISTORY", watermark_text, is_long=is_long)
 
-    # Studio-grade voice polish
     polished_voice = work_dir / "polished_voice.m4a"
     subprocess.run(
         [
@@ -466,23 +420,27 @@ def build_cinematic_video(
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
-    # Synthesize Boom + Whoosh SFX + Ambient/BGM track
     sfx_track = _build_sfx_and_ambient_track(work_dir, total_dur, transition_times, bgm_path, bgm_volume)
 
     srt_name = srt_path.name
+    font_sz = 20 if is_long else 18
+    margin_v = 38 if is_long else 85
     subtitle_style = (
-        f"FontName={subtitle_font},FontSize=18,PrimaryColour=&H0000EAFF,"
-        "OutlineColour=&H00000000,BackColour=&H90000000,BorderStyle=1,Outline=3,"
-        "Shadow=2,Alignment=2,MarginV=85,Bold=1"
+        f"FontName={subtitle_font},FontSize={font_sz},PrimaryColour=&H0000EAFF,"
+        f"OutlineColour=&H00000000,BackColour=&H90000000,BorderStyle=1,Outline=3,"
+        f"Shadow=2,Alignment=2,MarginV={margin_v},Bold=1"
     )
     has_valid_srt = srt_path.exists() and "-->" in srt_path.read_text(encoding="utf-8", errors="ignore")
+
+    bar_h = 10 if is_long else 14
+    bar_y = h - bar_h
 
     def _mux(use_subtitles: bool) -> None:
         v_chain = (
             "[0:v][3:v]overlay=0:0[v_wm];"
-            "[v_wm][4:v]overlay=0:0:enable='between(t,0,3.5)'[v_hook];"
-            f"color=c=#FACC15:s=1080x14:r=30:d={total_dur:.2f}[bar];"
-            f"[v_hook][bar]overlay=x='-1080+(1080*t/{total_dur:.2f})':y=1906[v_prog]"
+            "[v_wm][4:v]overlay=0:0:enable='between(t,0,4.0)'[v_hook];"
+            f"color=c=#FACC15:s={w}x{bar_h}:r=30:d={total_dur:.2f}[bar];"
+            f"[v_hook][bar]overlay=x='-{w}+({w}*t/{total_dur:.2f})':y={bar_y}[v_prog]"
         )
         if use_subtitles:
             v_chain += f";[v_prog]subtitles=filename={srt_name}:force_style='{subtitle_style}'[vout]"

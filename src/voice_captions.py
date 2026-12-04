@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import edge_tts
 
@@ -43,13 +43,14 @@ def _append_weighted_cues(
     caption_text: str,
     seg_start: float,
     seg_dur: float,
-    words_per_cue: int = 3,
+    words_per_cue: int = 6,
 ) -> int:
+    """For 16:9 widescreen, 6-word subtitle lines read cleanly like a documentary."""
     words = caption_text.split()
     groups = [" ".join(words[i : i + words_per_cue]) for i in range(0, len(words), words_per_cue)]
     if not groups:
         return start_idx
-    weights = [max(3, len(g.replace(" ", ""))) for g in groups]
+    weights = [max(4, len(g.replace(" ", ""))) for g in groups]
     total_w = sum(weights)
     cursor = seg_start
     idx = start_idx
@@ -90,6 +91,24 @@ def _concat_audio_segments(seg_files: List[Path], audio_path: Path) -> None:
     )
 
 
+def _group_into_char_batches(sentences: List[Dict[str, str]], max_chars: int = 270) -> List[List[Dict[str, str]]]:
+    batches: List[List[Dict[str, str]]] = []
+    cur: List[Dict[str, str]] = []
+    cur_len = 0
+    for s in sentences:
+        t = s.get("hi", "").strip()
+        if cur and cur_len + len(t) + 1 > max_chars:
+            batches.append(cur)
+            cur = [s]
+            cur_len = len(t)
+        else:
+            cur.append(s)
+            cur_len += len(t) + 1
+    if cur:
+        batches.append(cur)
+    return batches
+
+
 def _call_chatterbox(client, space_id: str, text: str, ref_voice_path: Path, lang_code: str = "hi") -> Path:
     from gradio_client import handle_file
 
@@ -115,8 +134,8 @@ def _clone_voice_batched(
     ref_voice_path: Path,
     audio_path: Path,
     srt_path: Path,
+    words_per_cue: int,
 ) -> Optional[List[float]]:
-    """Batch sentences into 2 GPU calls (saves 3x ZeroGPU quota!) and compute per-scene durations."""
     try:
         from gradio_client import Client
     except ImportError:
@@ -128,18 +147,13 @@ def _clone_voice_batched(
         "ResembleAI/Chatterbox-Multilingual-TTS",
         "ResembleAI/Chatterbox-Multilingual-TTS-hi",
     ]
-
     work_dir = audio_path.parent / "voice_chunks"
     if work_dir.exists():
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Group into 2 batches (~250 chars each) so ZeroGPU quota lasts 3x longer!
-    mid = max(1, len(sentences) // 2)
-    batches = [sentences[:mid], sentences[mid:]] if len(sentences) > 1 else [sentences]
-    batches = [b for b in batches if b]
-
-    print(f"[VoiceClone] Cloning your voice in {len(batches)} fast batches (saving ZeroGPU quota)...")
+    batches = _group_into_char_batches(sentences, max_chars=270)
+    print(f"[VoiceClone] Cloning long documentary in {len(batches)} optimized batches...")
 
     for space_id in spaces:
         try:
@@ -161,14 +175,13 @@ def _clone_voice_batched(
                 batch_wavs.append(wav_path)
                 print(f"[VoiceClone] Batch {b_idx + 1}/{len(batches)} cloned ({batch_dur:.1f}s)")
 
-                # Proportionally allocate exact duration to each scene in this batch
                 char_weights = [max(5, len(s.get("hi", ""))) for s in batch]
                 total_chars = sum(char_weights)
                 for s, cw in zip(batch, char_weights):
                     s_dur = batch_dur * (cw / total_chars)
                     scene_durations.append(s_dur)
                     cap_text = s.get("hinglish", s.get("hi", "")).strip()
-                    cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, s_dur)
+                    cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, s_dur, words_per_cue=words_per_cue)
                     timeline += s_dur
 
             _concat_audio_segments(batch_wavs, audio_path)
@@ -191,13 +204,13 @@ def _fallback_tts_per_scene(
     rate: str,
     audio_path: Path,
     srt_path: Path,
+    words_per_cue: int,
 ) -> List[float]:
     work_dir = audio_path.parent / "tts_chunks"
     if work_dir.exists():
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Try edge-tts per scene
     try:
         seg_files: List[Path] = []
         scene_durations: List[float] = []
@@ -211,12 +224,12 @@ def _fallback_tts_per_scene(
             asyncio.run(_edge_sentence_async(hi_text, voice, rate, seg_mp3))
             dur = _get_audio_duration(seg_mp3)
             scene_durations.append(dur)
-            cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, dur)
+            cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, dur, words_per_cue=words_per_cue)
             timeline += dur
             seg_files.append(seg_mp3)
         _concat_audio_segments(seg_files, audio_path)
         srt_path.write_text("\n".join(cues), encoding="utf-8")
-        print("[TTS] Generated scene-synced voiceover with edge-tts.")
+        print(f"[TTS] Generated scene-synced voiceover with edge-tts ({timeline:.1f}s).")
         return scene_durations
     except Exception as exc:
         print(f"[TTS] edge-tts unavailable ({exc}), using scene-synced gTTS...")
@@ -240,13 +253,13 @@ def _fallback_tts_per_scene(
         gTTS(text=hi_text, lang=lang, slow=False).save(str(seg_mp3))
         dur = _get_audio_duration(seg_mp3)
         scene_durations.append(dur)
-        cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, dur)
+        cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, dur, words_per_cue=words_per_cue)
         timeline += dur
         seg_files.append(seg_mp3)
 
     _concat_audio_segments(seg_files, audio_path)
     srt_path.write_text("\n".join(cues), encoding="utf-8")
-    print("[TTS] Generated scene-synced voiceover with gTTS.")
+    print(f"[TTS] Generated scene-synced voiceover with gTTS ({timeline:.1f}s).")
     return scene_durations
 
 
@@ -257,12 +270,13 @@ def generate_voice_and_captions(
     audio_path: Path,
     srt_path: Path,
     ref_voice_path: Optional[Path] = None,
+    is_long: bool = True,
 ) -> List[float]:
-    """Generate voiceover & synced Hinglish SRT; return exact duration (seconds) for each scene."""
     audio_path.parent.mkdir(parents=True, exist_ok=True)
+    wpc = 6 if is_long else 3
     if ref_voice_path and ref_voice_path.exists():
-        durs = _clone_voice_batched(sentences, ref_voice_path, audio_path, srt_path)
+        durs = _clone_voice_batched(sentences, ref_voice_path, audio_path, srt_path, words_per_cue=wpc)
         if durs:
             return durs
         print("[VoiceClone] Falling back to synced edge-tts/gTTS.")
-    return _fallback_tts_per_scene(sentences, voice, rate, audio_path, srt_path)
+    return _fallback_tts_per_scene(sentences, voice, rate, audio_path, srt_path, words_per_cue=wpc)

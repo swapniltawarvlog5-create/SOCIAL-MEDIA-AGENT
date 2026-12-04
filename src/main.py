@@ -33,10 +33,11 @@ def save_history(entry: dict) -> None:
 
 
 def run_demo_mode(config: dict) -> None:
+    is_long = config.get("video_mode", "long").lower() == "long"
     out_dir = ROOT / "output"
     work_dir = out_dir / "work_demo"
     work_dir.mkdir(parents=True, exist_ok=True)
-    imgs = [_create_fallback_scene_image(work_dir / f"s_{i}.png", "History", i) for i in range(3)]
+    imgs = [_create_fallback_scene_image(work_dir / f"s_{i}.png", i, is_long=is_long) for i in range(3)]
     audio_path = work_dir / "demo_voice.mp3"
     subprocess.run(
         ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "9.0", "-q:a", "9", str(audio_path)],
@@ -44,12 +45,12 @@ def run_demo_mode(config: dict) -> None:
     )
     srt_path = work_dir / "demo_captions.srt"
     srt_path.write_text(
-        "1\n00:00:00,200 --> 00:00:03,000\nRaigad Fort Ka Rahasya\n\n"
-        "2\n00:00:03,100 --> 00:00:06,000\nChhatrapati Shivaji Maharaj\n\n"
-        "3\n00:00:06,100 --> 00:00:08,800\nSubscribe For Real History\n",
+        "1\n00:00:00,200 --> 00:00:03,000\nRaigad Fort Ki Ansuni Kahani\n\n"
+        "2\n00:00:03,100 --> 00:00:06,000\nChhatrapati Shivaji Maharaj Ka Swarajya\n\n"
+        "3\n00:00:06,100 --> 00:00:08,800\nSubscribe SwapnilGoBeyond For Real History\n",
         encoding="utf-8",
     )
-    out_mp4 = out_dir / "demo_cinematic_vfx.mp4"
+    out_mp4 = out_dir / "demo_long_doc.mp4"
     build_cinematic_video(
         scene_images=imgs,
         scene_durations=[3.0, 3.0, 3.0],
@@ -57,22 +58,25 @@ def run_demo_mode(config: dict) -> None:
         srt_path=srt_path,
         output_path=out_mp4,
         work_dir=work_dir,
-        hook_title="Raigad Fort Ke 3 Ansune Rahasya!",
+        hook_title="Raigad Fort: The Unconquerable Capital of Swarajya",
         watermark_text=f"@{config.get('channel_name', 'SwapnilGoBeyond')}",
+        is_long=is_long,
     )
-    print(f"[Demo] Cinematic VFX+SFX video ready: {out_mp4} ({out_mp4.stat().st_size} bytes)")
+    print(f"[Demo] 16:9 Long Documentary ready: {out_mp4} ({out_mp4.stat().st_size} bytes)")
 
 
 def run_generate(config: dict, custom_topic: str = "") -> Path:
     from topic_script import generate_topic_and_script, load_history
     from voice_captions import generate_voice_and_captions
 
+    is_long = config.get("video_mode", "long").lower() == "long"
     out_dir = ROOT / "output"
     work_dir = out_dir / "work"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     history = load_history(ROOT / "history.json")
-    print("[1/4] Generating historical topic, Hindi script, Hinglish captions & scene visual prompts...")
+    mode_label = "16:9 Long Documentary (3-4 min)" if is_long else "9:16 Short/Reel (1 min)"
+    print(f"[1/4] Generating {mode_label} script & scene visual prompts via Gemini API...")
     meta = generate_topic_and_script(config, history, custom_topic=custom_topic or None)
     print(f"      Topic: {meta['topic']} ({len(meta['sentences'])} scenes)")
 
@@ -83,19 +87,20 @@ def run_generate(config: dict, custom_topic: str = "") -> Path:
     scene_durations = generate_voice_and_captions(
         sentences=meta["sentences"],
         voice=config.get("voice", "hi-IN-MadhurNeural"),
-        rate=config.get("voice_rate", "+5%"),
+        rate=config.get("voice_rate", "+2%"),
         audio_path=audio_path,
         srt_path=srt_path,
         ref_voice_path=ref_voice,
+        is_long=is_long,
     )
 
-    print("[3/4] Generating/fetching scene-matched historical visuals (FLUX AI + Wikimedia Real Photos)...")
-    scene_images = fetch_scene_images(meta["sentences"], work_dir / "scenes")
+    print(f"[3/4] Generating/fetching {len(meta['sentences'])} scene-matched historical visuals...")
+    scene_images = fetch_scene_images(meta["sentences"], work_dir / "scenes", is_long=is_long)
 
     final_video = out_dir / "final_reel.mp4"
     bgm_path = ROOT / "assets" / "bgm.mp3"
     channel_tag = f"@{config.get('channel_name', 'SwapnilGoBeyond')}"
-    print("[4/4] Rendering Cinematic VFX + SFX 1080x1920 Reel...")
+    print(f"[4/4] Rendering {'1920x1080' if is_long else '1080x1920'} Cinematic VFX + SFX video...")
     build_cinematic_video(
         scene_images=scene_images,
         scene_durations=scene_durations,
@@ -108,20 +113,23 @@ def run_generate(config: dict, custom_topic: str = "") -> Path:
         subtitle_font="DejaVu Sans",
         hook_title=meta.get("youtube_title", meta["topic"]),
         watermark_text=channel_tag,
+        is_long=is_long,
     )
 
     (out_dir / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"[Done] Cinematic VFX+SFX Video ready: {final_video}")
+    print(f"[Done] Video ready: {final_video}")
     return final_video
 
 
 def run_publish(config: dict, public_video_url: str = "") -> None:
+    is_long = config.get("video_mode", "long").lower() == "long"
     out_dir = ROOT / "output"
     video_path = out_dir / "final_reel.mp4"
     meta = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
 
     results = {
         "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+        "mode": "long" if is_long else "short",
         "topic": meta["topic"],
         "youtube": None,
         "instagram": None,
@@ -142,23 +150,18 @@ def run_publish(config: dict, public_video_url: str = "") -> None:
         except Exception as exc:
             print(f"[YouTube] Upload error: {exc}")
 
-    if config.get("enable_instagram", True):
+    # Instagram & Facebook Reels require 9:16 vertical format; skip automatically in 16:9 long mode
+    if not is_long and config.get("enable_instagram", False):
         try:
             from upload_meta import upload_to_instagram
-            results["instagram"] = upload_to_instagram(
-                public_video_url=public_video_url,
-                caption=meta["social_caption"],
-            )
+            results["instagram"] = upload_to_instagram(public_video_url=public_video_url, caption=meta["social_caption"])
         except Exception as exc:
             print(f"[Instagram] Upload error: {exc}")
 
-    if config.get("enable_facebook", True):
+    if not is_long and config.get("enable_facebook", False):
         try:
             from upload_meta import upload_to_facebook_reel
-            results["facebook"] = upload_to_facebook_reel(
-                video_path=video_path,
-                description=meta["social_caption"],
-            )
+            results["facebook"] = upload_to_facebook_reel(video_path=video_path, description=meta["social_caption"])
         except Exception as exc:
             print(f"[Facebook] Upload error: {exc}")
 
@@ -167,7 +170,7 @@ def run_publish(config: dict, public_video_url: str = "") -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="100% Free Cinematic Historical Social Media AI Agent")
+    parser = argparse.ArgumentParser(description="100% Free Cinematic Historical Documentary Agent")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--generate-only", action="store_true")
