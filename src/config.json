@@ -1,0 +1,16 @@
+{
+  "channel_name": "SwapnilGoBeyond",
+  "video_mode": "long",
+  "language": "hi",
+  "voice": "hi-IN-MadhurNeural",
+  "voice_rate": "+2%",
+  "niche_prompt": "True, verified Indian history facts, historic Indian forts (like Raigad, Sinhagad, Pratapgad, Chittorgarh, Red Fort, Daulatabad), Maratha and Rajput valor, and lesser-known real stories from India's freedom struggle era (1857-1947) for Indian viewers.",
+  "scene_count": 14,
+  "youtube_category_id": "27",
+  "youtube_privacy_status": "public",
+  "enable_youtube": true,
+  "enable_instagram": false,
+  "enable_facebook": false,
+  "bgm_volume": 0.14,
+  "subtitle_font": "DejaVu Sans"
+}
