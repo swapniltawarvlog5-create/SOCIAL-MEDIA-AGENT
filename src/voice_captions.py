@@ -3,9 +3,8 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import edge_tts
 
@@ -46,7 +45,6 @@ def _append_weighted_cues(
     seg_dur: float,
     words_per_cue: int = 3,
 ) -> int:
-    """Sync 3-word Hinglish captions to the exact audio duration of this sentence."""
     words = caption_text.split()
     groups = [" ".join(words[i : i + words_per_cue]) for i in range(0, len(words), words_per_cue)]
     if not groups:
@@ -92,10 +90,9 @@ def _concat_audio_segments(seg_files: List[Path], audio_path: Path) -> None:
     )
 
 
-def _call_chatterbox_space(client, space_id: str, text: str, ref_voice_path: Path, lang_code: str = "hi") -> Path:
+def _call_chatterbox(client, space_id: str, text: str, ref_voice_path: Path, lang_code: str = "hi") -> Path:
     from gradio_client import handle_file
 
-    # Verified primary call for ResembleAI/Chatterbox-Multilingual-TTS
     if space_id == "ResembleAI/Chatterbox-Multilingual-TTS":
         res = client.predict(
             text_input=text,
@@ -105,42 +102,21 @@ def _call_chatterbox_space(client, space_id: str, text: str, ref_voice_path: Pat
         )
         return Path(res[0] if isinstance(res, (list, tuple)) else res)
 
-    # Dynamic endpoint discovery for single-language Hindi Space
-    api_info = client.view_api(return_format="dict")
-    named = api_info.get("named_endpoints", {})
-    for ep_name, ep_spec in named.items():
-        params = ep_spec.get("parameters", [])
-        kwargs = {}
-        has_text = False
-        has_audio = False
-        for p in params:
-            pname = p.get("parameter_name") or ""
-            comp = (p.get("component") or "").lower()
-            if "text" in pname.lower() or comp == "textbox":
-                if not has_text:
-                    kwargs[pname] = text
-                    has_text = True
-            elif "audio" in pname.lower() or comp == "audio":
-                if not has_audio:
-                    kwargs[pname] = handle_file(str(ref_voice_path))
-                    has_audio = True
-            elif "lang" in pname.lower():
-                kwargs[pname] = lang_code
-            elif p.get("parameter_has_default"):
-                kwargs[pname] = p.get("parameter_default")
-        if has_text and has_audio:
-            res = client.predict(**kwargs, api_name=ep_name)
-            return Path(res[0] if isinstance(res, (list, tuple)) else res)
-
-    raise RuntimeError(f"No matching TTS endpoint found in {space_id}. Endpoints: {list(named.keys())}")
+    res = client.predict(
+        text_input=text,
+        audio_prompt_path_input=handle_file(str(ref_voice_path)),
+        api_name="/generate_tts_audio",
+    )
+    return Path(res[0] if isinstance(res, (list, tuple)) else res)
 
 
-def _clone_voice_chatterbox(
+def _clone_voice_batched(
     sentences: List[Dict[str, str]],
     ref_voice_path: Path,
     audio_path: Path,
     srt_path: Path,
-) -> bool:
+) -> Optional[List[float]]:
+    """Batch sentences into 2 GPU calls (saves 3x ZeroGPU quota!) and compute per-scene durations."""
     try:
         from gradio_client import Client
     except ImportError:
@@ -148,8 +124,7 @@ def _clone_voice_chatterbox(
         from gradio_client import Client
 
     hf_token = os.getenv("HF_TOKEN", "").strip() or None
-    # Put ResembleAI/Chatterbox-Multilingual-TTS first (verified /generate_tts_audio signature)
-    spaces_to_try = [
+    spaces = [
         "ResembleAI/Chatterbox-Multilingual-TTS",
         "ResembleAI/Chatterbox-Multilingual-TTS-hi",
     ]
@@ -159,82 +134,92 @@ def _clone_voice_chatterbox(
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[VoiceClone] Cloning your voice from {ref_voice_path.name} ({len(sentences)} sentences)...")
+    # Group into 2 batches (~250 chars each) so ZeroGPU quota lasts 3x longer!
+    mid = max(1, len(sentences) // 2)
+    batches = [sentences[:mid], sentences[mid:]] if len(sentences) > 1 else [sentences]
+    batches = [b for b in batches if b]
 
-    for space_id in spaces_to_try:
+    print(f"[VoiceClone] Cloning your voice in {len(batches)} fast batches (saving ZeroGPU quota)...")
+
+    for space_id in spaces:
         try:
             client = Client(space_id, token=hf_token) if hf_token else Client(space_id)
-            seg_files: List[Path] = []
+            batch_wavs: List[Path] = []
+            scene_durations: List[float] = []
             cues: List[str] = []
             cue_idx = 1
             timeline = 0.0
 
-            for idx, item in enumerate(sentences):
-                hi_text = item.get("hi", "").strip()
-                cap_text = item.get("hinglish", hi_text).strip()
-                if not hi_text:
-                    continue
-                out_file = _call_chatterbox_space(client, space_id, hi_text, ref_voice_path, lang_code="hi")
+            for b_idx, batch in enumerate(batches):
+                hi_joined = " ".join(s.get("hi", "").strip() for s in batch)
+                out_file = _call_chatterbox(client, space_id, hi_joined, ref_voice_path, lang_code="hi")
                 if not out_file.exists():
-                    raise RuntimeError(f"Missing output audio from {space_id}")
-                seg_wav = work_dir / f"seg_{idx:02d}.wav"
-                shutil.copy(out_file, seg_wav)
-                seg_dur = _get_audio_duration(seg_wav)
-                cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, seg_dur)
-                timeline += seg_dur
-                seg_files.append(seg_wav)
-                print(f"[VoiceClone] Sentence {idx + 1}/{len(sentences)} cloned ({seg_dur:.1f}s)")
+                    raise RuntimeError(f"Missing audio from {space_id}")
+                wav_path = work_dir / f"batch_{b_idx:02d}.wav"
+                shutil.copy(out_file, wav_path)
+                batch_dur = _get_audio_duration(wav_path)
+                batch_wavs.append(wav_path)
+                print(f"[VoiceClone] Batch {b_idx + 1}/{len(batches)} cloned ({batch_dur:.1f}s)")
 
-            _concat_audio_segments(seg_files, audio_path)
+                # Proportionally allocate exact duration to each scene in this batch
+                char_weights = [max(5, len(s.get("hi", ""))) for s in batch]
+                total_chars = sum(char_weights)
+                for s, cw in zip(batch, char_weights):
+                    s_dur = batch_dur * (cw / total_chars)
+                    scene_durations.append(s_dur)
+                    cap_text = s.get("hinglish", s.get("hi", "")).strip()
+                    cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, s_dur)
+                    timeline += s_dur
+
+            _concat_audio_segments(batch_wavs, audio_path)
             srt_path.write_text("\n".join(cues), encoding="utf-8")
             print(f"[VoiceClone] SUCCESS using {space_id}! Total duration: {timeline:.1f}s")
-            return True
+            return scene_durations
         except Exception as exc:
             print(f"[VoiceClone] Space {space_id} failed ({exc}), trying next...")
 
-    return False
+    return None
 
 
 async def _edge_sentence_async(text: str, voice: str, rate: str, out_mp3: Path) -> None:
-    communicate = edge_tts.Communicate(text, voice=voice, rate=rate)
-    await communicate.save(str(out_mp3))
+    await edge_tts.Communicate(text, voice=voice, rate=rate).save(str(out_mp3))
 
 
-def _generate_edge_or_gtts_synced(
+def _fallback_tts_per_scene(
     sentences: List[Dict[str, str]],
     voice: str,
     rate: str,
     audio_path: Path,
     srt_path: Path,
-) -> None:
+) -> List[float]:
     work_dir = audio_path.parent / "tts_chunks"
     if work_dir.exists():
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Try sentence-by-sentence edge-tts first
+    # Try edge-tts per scene
     try:
         seg_files: List[Path] = []
+        scene_durations: List[float] = []
         cues: List[str] = []
         cue_idx = 1
         timeline = 0.0
         for idx, item in enumerate(sentences):
             hi_text = item.get("hi", "").strip()
             cap_text = item.get("hinglish", hi_text).strip()
-            if not hi_text:
-                continue
             seg_mp3 = work_dir / f"edge_{idx:02d}.mp3"
             asyncio.run(_edge_sentence_async(hi_text, voice, rate, seg_mp3))
-            seg_dur = _get_audio_duration(seg_mp3)
-            cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, seg_dur)
-            timeline += seg_dur
+            dur = _get_audio_duration(seg_mp3)
+            scene_durations.append(dur)
+            cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, dur)
+            timeline += dur
             seg_files.append(seg_mp3)
         _concat_audio_segments(seg_files, audio_path)
         srt_path.write_text("\n".join(cues), encoding="utf-8")
-        print("[TTS] Generated sentence-synced voiceover with edge-tts.")
-        return
+        print("[TTS] Generated scene-synced voiceover with edge-tts.")
+        return scene_durations
     except Exception as exc:
-        print(f"[TTS] edge-tts unavailable ({exc}), switching to sentence-synced gTTS...")
+        print(f"[TTS] edge-tts unavailable ({exc}), using scene-synced gTTS...")
 
     try:
         from gtts import gTTS
@@ -244,24 +229,25 @@ def _generate_edge_or_gtts_synced(
 
     lang = "mr" if voice.lower().startswith("mr") else "hi"
     seg_files = []
+    scene_durations = []
     cues = []
     cue_idx = 1
     timeline = 0.0
     for idx, item in enumerate(sentences):
         hi_text = item.get("hi", "").strip()
         cap_text = item.get("hinglish", hi_text).strip()
-        if not hi_text:
-            continue
         seg_mp3 = work_dir / f"gtts_{idx:02d}.mp3"
         gTTS(text=hi_text, lang=lang, slow=False).save(str(seg_mp3))
-        seg_dur = _get_audio_duration(seg_mp3)
-        cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, seg_dur)
-        timeline += seg_dur
+        dur = _get_audio_duration(seg_mp3)
+        scene_durations.append(dur)
+        cue_idx = _append_weighted_cues(cues, cue_idx, cap_text, timeline, dur)
+        timeline += dur
         seg_files.append(seg_mp3)
 
     _concat_audio_segments(seg_files, audio_path)
     srt_path.write_text("\n".join(cues), encoding="utf-8")
-    print("[TTS] Generated sentence-synced voiceover with gTTS.")
+    print("[TTS] Generated scene-synced voiceover with gTTS.")
+    return scene_durations
 
 
 def generate_voice_and_captions(
@@ -271,12 +257,12 @@ def generate_voice_and_captions(
     audio_path: Path,
     srt_path: Path,
     ref_voice_path: Optional[Path] = None,
-) -> None:
+) -> List[float]:
+    """Generate voiceover & synced Hinglish SRT; return exact duration (seconds) for each scene."""
     audio_path.parent.mkdir(parents=True, exist_ok=True)
-
     if ref_voice_path and ref_voice_path.exists():
-        if _clone_voice_chatterbox(sentences, ref_voice_path, audio_path, srt_path):
-            return
-        print("[VoiceClone] Falling back to synced edge-tts/gTTS so daily run never fails.")
-
-    _generate_edge_or_gtts_synced(sentences, voice, rate, audio_path, srt_path)
+        durs = _clone_voice_batched(sentences, ref_voice_path, audio_path, srt_path)
+        if durs:
+            return durs
+        print("[VoiceClone] Falling back to synced edge-tts/gTTS.")
+    return _fallback_tts_per_scene(sentences, voice, rate, audio_path, srt_path)

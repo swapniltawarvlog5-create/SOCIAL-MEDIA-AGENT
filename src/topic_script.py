@@ -60,46 +60,53 @@ def generate_topic_and_script(
     lang_label = (
         "Marathi (Devanagari script)"
         if lang == "mr"
-        else "Hindi (Devanagari script, natural everyday conversational tone)"
+        else "Hindi (Devanagari script, dramatic documentary storytelling tone)"
     )
-    niche = config.get("niche_prompt", "Educational and safety awareness facts for Indian audience")
+    niche = config.get(
+        "niche_prompt",
+        "True, verified Indian history facts, historic Indian forts, and freedom struggle stories.",
+    )
 
     topic_instruction = (
         f"Use this exact topic: {custom_topic}"
         if custom_topic
         else (
-            f"Pick ONE fresh, high-retention viral topic in this niche: {niche}. "
+            f"Pick ONE fresh, fascinating, historically accurate topic in this niche: {niche}. "
             f"Do NOT repeat any of these previously covered topics: {json.dumps(past_topics, ensure_ascii=False)}"
         )
     )
 
     prompt = f"""
-You are a viral short-form video scriptwriter for Indian YouTube Shorts, Instagram Reels, and Facebook Reels.
+You are an elite Indian historical documentary Shorts scriptwriter and visual director.
 
 {topic_instruction}
 
-Write a 45-55 second high-retention script broken into 5 to 6 short, punchy sentences.
-For EACH sentence, provide:
-- "hi": Clean spoken text in {lang_label} (for accurate voiceover pronunciation, NO emojis, NO brackets).
-- "hinglish": The EXACT same sentence written in clean, readable Roman Hinglish (English letters, e.g. "Kya aapko pata hai, ek galat click aapka bank account khali kar sakta hai?") for crisp on-screen captions.
+Write a 45-55 second high-retention script broken into 5 dramatic scenes (sentences).
+For EACH scene, provide:
+- "hi": Spoken narration in {lang_label} (clean spoken words ONLY, no brackets, no emojis).
+- "hinglish": Exact same sentence in crisp, readable Roman Hinglish (English letters) for on-screen bold captions.
+- "image_prompt": A vivid, specific cinematic AI artwork prompt in English matching EXACTLY what this sentence describes (mention Indian architecture, dramatic golden-hour or torchlight lighting, ultra-detailed historical cinema still, vertical 9:16, no text, no watermarks).
+- "wiki_query": A 2-4 word exact historical search term for Wikimedia Commons real photos (e.g. "Raigad Fort Maharashtra", "Chittorgarh Fort", "Red Fort Delhi", "Rani Lakshmibai").
 
 Rules:
-1. Sentence 1 must be a strong 3-second hook.
-2. Middle sentences give 3 practical safety tips/facts.
-3. Last sentence is a short call-to-action (like/share/subscribe).
-4. Provide 6 short English search queries in "pexels_keywords" (2-3 words each) for stock video clips.
+1. Scene 1 must be a gripping 3-second hook.
+2. Scenes 2-4 reveal 3 true, verified historical facts.
+3. Scene 5 ends with a short call-to-action (like/share/subscribe for real Indian history).
 
 Return ONLY valid JSON with these exact keys:
 {{
   "topic": "Short topic title in English",
   "sentences": [
-    {{"hi": "Hindi Devanagari sentence 1", "hinglish": "Matching clean Hinglish sentence 1"}},
-    {{"hi": "Hindi Devanagari sentence 2", "hinglish": "Matching clean Hinglish sentence 2"}}
+    {{
+      "hi": "Hindi narration sentence 1",
+      "hinglish": "Matching Hinglish caption 1",
+      "image_prompt": "Cinematic vertical historical illustration prompt for scene 1, no text",
+      "wiki_query": "Exact fort or historical landmark name"
+    }}
   ],
-  "pexels_keywords": ["keyword 1", "keyword 2", "keyword 3", "keyword 4", "keyword 5", "keyword 6"],
   "youtube_title": "Catchy English/Hinglish title under 70 characters with #Shorts",
-  "youtube_description": "2-3 sentence description with relevant hashtags",
-  "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
+  "youtube_description": "2-3 sentence historical description with hashtags",
+  "tags": ["IndianHistory", "HistoricForts", "Shorts", "HistoryFacts", "India"],
   "social_caption": "Engaging Instagram/Facebook Reels caption with 6-8 hashtags"
 }}
 """.strip()

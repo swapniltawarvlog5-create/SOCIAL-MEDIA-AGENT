@@ -9,7 +9,7 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from video_builder import build_final_video, create_fallback_clip, fetch_pexels_clips
+from video_builder import _create_fallback_scene_image, build_cinematic_video, fetch_scene_images
 
 
 def load_config() -> dict:
@@ -32,6 +32,37 @@ def save_history(entry: dict) -> None:
     history_path.write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def run_demo_mode(config: dict) -> None:
+    out_dir = ROOT / "output"
+    work_dir = out_dir / "work_demo"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    imgs = [_create_fallback_scene_image(work_dir / f"s_{i}.png", "History", i) for i in range(3)]
+    audio_path = work_dir / "demo_voice.mp3"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "9.0", "-q:a", "9", str(audio_path)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    srt_path = work_dir / "demo_captions.srt"
+    srt_path.write_text(
+        "1\n00:00:00,200 --> 00:00:03,000\nRaigad Fort Ka Rahasya\n\n"
+        "2\n00:00:03,100 --> 00:00:06,000\nChhatrapati Shivaji Maharaj\n\n"
+        "3\n00:00:06,100 --> 00:00:08,800\nSubscribe For Real History\n",
+        encoding="utf-8",
+    )
+    out_mp4 = out_dir / "demo_cinematic_vfx.mp4"
+    build_cinematic_video(
+        scene_images=imgs,
+        scene_durations=[3.0, 3.0, 3.0],
+        audio_path=audio_path,
+        srt_path=srt_path,
+        output_path=out_mp4,
+        work_dir=work_dir,
+        hook_title="Raigad Fort Ke 3 Ansune Rahasya!",
+        watermark_text=f"@{config.get('channel_name', 'SwapnilGoBeyond')}",
+    )
+    print(f"[Demo] Cinematic VFX+SFX video ready: {out_mp4} ({out_mp4.stat().st_size} bytes)")
+
+
 def run_generate(config: dict, custom_topic: str = "") -> Path:
     from topic_script import generate_topic_and_script, load_history
     from voice_captions import generate_voice_and_captions
@@ -41,15 +72,15 @@ def run_generate(config: dict, custom_topic: str = "") -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     history = load_history(ROOT / "history.json")
-    print("[1/4] Generating fresh topic, Hindi script & clean Hinglish captions via Gemini API...")
+    print("[1/4] Generating historical topic, Hindi script, Hinglish captions & scene visual prompts...")
     meta = generate_topic_and_script(config, history, custom_topic=custom_topic or None)
-    print(f"      Topic: {meta['topic']}")
+    print(f"      Topic: {meta['topic']} ({len(meta['sentences'])} scenes)")
 
     audio_path = out_dir / "voiceover.mp3"
     srt_path = out_dir / "captions.srt"
     ref_voice = find_reference_voice()
     print(f"[2/4] Generating voiceover & synced Hinglish captions (Voice Clone: {ref_voice.name if ref_voice else 'Off'})...")
-    generate_voice_and_captions(
+    scene_durations = generate_voice_and_captions(
         sentences=meta["sentences"],
         voice=config.get("voice", "hi-IN-MadhurNeural"),
         rate=config.get("voice_rate", "+5%"),
@@ -58,29 +89,29 @@ def run_generate(config: dict, custom_topic: str = "") -> Path:
         ref_voice_path=ref_voice,
     )
 
-    print("[3/4] Fetching fast-paced HD stock clips from Pixabay...")
-    clips = fetch_pexels_clips(meta.get("pexels_keywords", ["technology"]), work_dir / "stock", max_clips=8)
+    print("[3/4] Generating/fetching scene-matched historical visuals (FLUX AI + Wikimedia Real Photos)...")
+    scene_images = fetch_scene_images(meta["sentences"], work_dir / "scenes")
 
     final_video = out_dir / "final_reel.mp4"
     bgm_path = ROOT / "assets" / "bgm.mp3"
     channel_tag = f"@{config.get('channel_name', 'SwapnilGoBeyond')}"
-    print("[4/4] Rendering Pro 1080x1920 Reel...")
-    build_final_video(
-        clip_paths=clips,
+    print("[4/4] Rendering Cinematic VFX + SFX 1080x1920 Reel...")
+    build_cinematic_video(
+        scene_images=scene_images,
+        scene_durations=scene_durations,
         audio_path=audio_path,
         srt_path=srt_path,
         output_path=final_video,
         work_dir=work_dir,
         bgm_path=bgm_path if bgm_path.exists() else None,
-        bgm_volume=float(config.get("bgm_volume", 0.12)),
+        bgm_volume=float(config.get("bgm_volume", 0.14)),
         subtitle_font="DejaVu Sans",
         hook_title=meta.get("youtube_title", meta["topic"]),
         watermark_text=channel_tag,
     )
 
-    meta_path = out_dir / "metadata.json"
-    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"[Done] Pro Video ready: {final_video}")
+    (out_dir / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"[Done] Cinematic VFX+SFX Video ready: {final_video}")
     return final_video
 
 
@@ -106,7 +137,7 @@ def run_publish(config: dict, public_video_url: str = "") -> None:
                 description=meta.get("youtube_description", meta["social_caption"]),
                 tags=meta.get("tags", []),
                 category_id=config.get("youtube_category_id", "27"),
-                privacy_status=config.get("youtube_privacy_status", "unlisted"),
+                privacy_status=config.get("youtube_privacy_status", "public"),
             )
         except Exception as exc:
             print(f"[YouTube] Upload error: {exc}")
@@ -136,7 +167,8 @@ def run_publish(config: dict, public_video_url: str = "") -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="100% Free Pro Social Media AI Agent")
+    parser = argparse.ArgumentParser(description="100% Free Cinematic Historical Social Media AI Agent")
+    parser.add_argument("--demo", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--publish-only", action="store_true")
@@ -145,6 +177,9 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config()
+    if args.demo:
+        run_demo_mode(config)
+        return
     if args.publish_only:
         run_publish(config, public_video_url=args.public_video_url)
         return
